@@ -3,6 +3,7 @@ import os
 import platform
 import random
 import subprocess
+import unicodedata
 from datetime import datetime
 from playwright.async_api import async_playwright
 
@@ -32,6 +33,15 @@ CONTAS = [
         "id_checkbox": "#id_dependentes_4499894",
     },
 ]
+
+
+def normalizar_texto(texto):
+    """Remove acentos, cedilhas e converte para maiúsculas."""
+    if not texto:
+        return ""
+    nfkd = unicodedata.normalize("NFKD", texto)
+    sem_acento = "".join(c for c in nfkd if not unicodedata.combining(c))
+    return sem_acento.upper().strip()
 
 
 def log(tag, mensagem):
@@ -132,7 +142,6 @@ async def executar_login(page, context, conta, tag):
                         f"⚠️ Erro 'Não foi possível validar a operação'. "
                         f"Recarregando token e tentando novamente ({tentativas_retry}/{max_retries})..."
                     )
-                    # Recarrega a página para gerar um novo csrfmiddlewaretoken e novo token de validação
                     await page.reload(wait_until="networkidle", timeout=60000)
                     await preencher_e_enviar_login(page, conta, tag)
                 else:
@@ -225,7 +234,8 @@ async def rodar_bot(browser, conta):
                     card = jogos_cards.nth(i)
                     texto_card = await card.inner_text()
 
-                    if conta["termo_busca_jogo"].upper() in texto_card.upper():
+                    # Compara ambos os textos sem acentos e em maiúsculas
+                    if conta["termo_busca_jogo"] in normalizar_texto(texto_card):
                         log(tag, "🏟️ Jogo alvo encontrado na lista!")
                         botao_compre = card.locator('a.btn-primary:has-text("COMPRE AGORA")')
                         if await botao_compre.count() > 0 and await botao_compre.is_visible():
@@ -387,7 +397,8 @@ async def main():
             break
         print("❌ Digite o nome de um rival válido.")
 
-    novo_termo = rival.upper()
+    # Normaliza o termo digitado (remove acentos e coloca em maiúsculas)
+    novo_termo = normalizar_texto(rival)
 
     print("\n========================================")
     print("           SELEÇÃO DE SETORES")
