@@ -49,23 +49,38 @@ def log(tag, mensagem):
     print(f"[{hora}] {tag} {mensagem}")
 
 
-def tocar_alerta(titulo, mensagem):
-    """Dispara alerta sonoro e notificação nativa (Windows e Ubuntu/Linux)."""
+def tocar_alerta(titulo, mensagem, tipo="sucesso"):
+    """Dispara alerta sonoro distinto e notificação nativa (Windows e Ubuntu/Linux)."""
     sistema = platform.system()
     try:
         if sistema == "Windows":
             import winsound
-            for _ in range(4):
-                winsound.Beep(1200, 350)
+            if tipo == "sucesso":
+                # 5 bipes agudos e rápidos (Ingresso Reservado)
+                for _ in range(5):
+                    winsound.Beep(1500, 250)
+            else:
+                # 3 bipes graves e longos (Sessão Deslogada / Atenção)
+                for _ in range(3):
+                    winsound.Beep(550, 500)
         else:
             print("\a" * 3, end="", flush=True)
+            icone = "emblem-default" if tipo == "sucesso" else "dialog-warning"
+            som_linux = (
+                "/usr/share/sounds/freedesktop/stereo/complete.oga"
+                if tipo == "sucesso"
+                else "/usr/share/sounds/freedesktop/stereo/dialog-warning.oga"
+            )
+
             subprocess.Popen(
-                ["notify-send", "-u", "critical", titulo, mensagem],
+                ["notify-send", "-u", "critical", "-i", icone, titulo, mensagem],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
+
+            # Toca o som 2 vezes em sequência em background para chamar atenção
             subprocess.Popen(
-                ["paplay", "/usr/share/sounds/freedesktop/stereo/complete.oga"],
+                ["bash", "-c", f"paplay '{som_linux}' && paplay '{som_linux}'"],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
@@ -95,7 +110,6 @@ async def preencher_e_enviar_login(page, conta, tag):
     botao_login = page.locator("#login-btn")
     await botao_login.wait_for(state="visible", timeout=5000)
 
-    # Move o mouse de forma natural antes de clicar
     box = await botao_login.bounding_box()
     if box:
         await page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2, steps=8)
@@ -200,6 +214,11 @@ async def rodar_bot(browser, conta):
                 precisa_logar = False
             else:
                 log(tag, "⚠️ Sessão expirada. Refazendo login...")
+                tocar_alerta(
+                    "SESSÃO EXPIRADA!",
+                    f"A conta {conta['id_conta']} precisa refazer login.",
+                    tipo="erro"
+                )
 
         if precisa_logar:
             await executar_login(page, context, conta, tag)
@@ -219,6 +238,19 @@ async def rodar_bot(browser, conta):
         while True:
             try:
                 current_url = page.url
+
+                # Detecta se deslogou no meio da espera na página de jogos
+                if "login" in current_url.lower() or await page.locator('input[name="username"]').count() > 0:
+                    log(tag, "🚨 SESSÃO DESLOGADA detectada! Iniciando relogin...")
+                    tocar_alerta(
+                        "SESSÃO DESLOGADA!",
+                        f"Conta {conta['id_conta']} caiu para o login. Relogando...",
+                        tipo="erro"
+                    )
+                    await executar_login(page, context, conta, tag)
+                    await page.goto("https://www.fieltorcedor.com.br/jogos/", timeout=60000)
+                    continue
+
                 if "setores" in current_url:
                     url_setores = current_url
                     await page.evaluate("document.body.style.zoom = '70%'")
@@ -234,7 +266,6 @@ async def rodar_bot(browser, conta):
                     card = jogos_cards.nth(i)
                     texto_card = await card.inner_text()
 
-                    # Compara ambos os textos sem acentos e em maiúsculas
                     if conta["termo_busca_jogo"] in normalizar_texto(texto_card):
                         log(tag, "🏟️ Jogo alvo encontrado na lista!")
                         botao_compre = card.locator('a.btn-primary:has-text("COMPRE AGORA")')
@@ -267,6 +298,20 @@ async def rodar_bot(browser, conta):
         while True:
             try:
                 current_url = page.url
+
+                # Detecta se deslogou no meio do sniper nos setores
+                if "login" in current_url.lower() or await page.locator('input[name="username"]').count() > 0:
+                    log(tag, "🚨 SESSÃO DESLOGADA no meio do sniper! Relogando...")
+                    tocar_alerta(
+                        "SESSÃO DESLOGADA!",
+                        f"Conta {conta['id_conta']} caiu para o login durante o sniper!",
+                        tipo="erro"
+                    )
+                    await executar_login(page, context, conta, tag)
+                    await page.goto(url_setores, timeout=15000, wait_until="domcontentloaded")
+                    await page.evaluate("document.body.style.zoom = '70%'")
+                    continue
+
                 if "setores" not in current_url:
                     log(tag, "↩️ Fora da tela de setores. Retornando para o mapa...")
                     await page.goto(url_setores, timeout=15000, wait_until="domcontentloaded")
@@ -337,7 +382,8 @@ async def rodar_bot(browser, conta):
 
                         tocar_alerta(
                             "INGRESSO RESERVADO!",
-                            f"Reserva concluída para {conta['nome_alvo']}. Conclua o pagamento!"
+                            f"Reserva concluída para {conta['nome_alvo']}. Conclua o pagamento!",
+                            tipo="sucesso"
                         )
                         break
 
@@ -397,7 +443,6 @@ async def main():
             break
         print("❌ Digite o nome de um rival válido.")
 
-    # Normaliza o termo digitado (remove acentos e coloca em maiúsculas)
     novo_termo = normalizar_texto(rival)
 
     print("\n========================================")
