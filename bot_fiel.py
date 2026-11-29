@@ -352,39 +352,60 @@ async def rodar_bot(browser, conta):
                     )
 
                     try:
-                        # 1. Clique forçado no setor (ignora animações do SVG)
-                        await setor_alvo.click(force=True, timeout=4000)
+                        # 1. Clique direto sem travar esperando navegação (no_wait_after=True)
+                        await setor_alvo.click(force=True, no_wait_after=True, timeout=2000)
 
-                        # 2. Vigia ao mesmo tempo a abertura do modo OU aviso de esgotamento
+                        # 2. Vigia abertura do modo OU aviso de esgotado (timeout reduzido para 3000ms)
                         log(tag, "🎟️ Iniciando reserva...")
                         label_modo = page.locator('label[for="id_mode_0"]')
                         aviso_esgotado = page.locator(
                             'text=/esgotad|indispon[íi]vel|n[ãa]o h[áa] ingressos|limite atingido/i'
                         ).first
 
-                        await label_modo.or_(aviso_esgotado).first.wait_for(state="visible", timeout=5000)
+                        await label_modo.or_(aviso_esgotado).first.wait_for(state="visible", timeout=3000)
                         if await aviso_esgotado.is_visible():
                             raise Exception("Setor esgotou antes de abrir o modo de compra")
 
-                        await label_modo.click(force=True, timeout=3000)
-                        await page.locator('button:has-text("Prosseguir")').click(force=True, timeout=3000)
+                        await label_modo.click(force=True, no_wait_after=True, timeout=1500)
+                        await page.locator('button:has-text("Prosseguir")').click(
+                            force=True, no_wait_after=True, timeout=2000
+                        )
 
-                        # 3. Seleção rápida do dependente (sem sleep fixo e abortando se esgotar)
+                        # 3. Vigia checkbox do dependente OU redirecionamento de volta para /setores/
                         log(tag, f"👤 Marcando dependente/opção {conta['nome_alvo']}...")
                         checkbox_dep = page.locator(conta["id_checkbox"])
-                        await checkbox_dep.or_(aviso_esgotado).first.wait_for(state="visible", timeout=5000)
+
+                        espera_dep = asyncio.create_task(
+                            checkbox_dep.or_(aviso_esgotado).first.wait_for(state="visible", timeout=3000)
+                        )
+                        espera_redirect = asyncio.create_task(
+                            page.wait_for_url("**/setores/**", timeout=3000)
+                        )
+
+                        done, pending = await asyncio.wait(
+                            {espera_dep, espera_redirect},
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+                        for task in pending:
+                            task.cancel()
+
+                        if espera_redirect in done:
+                            raise Exception("Site redirecionou de volta aos setores (ingresso esgotou)")
+
+                        await espera_dep
+
                         if await aviso_esgotado.is_visible():
                             raise Exception("Ingresso esgotou antes da tela de dependentes")
 
-                        await checkbox_dep.check(force=True, timeout=3000)
+                        await checkbox_dep.check(force=True, no_wait_after=True, timeout=1500)
                         await page.locator("#submit_fieltorcedor_booking_by_dependente_form").click(
-                            force=True, timeout=3000
+                            force=True, no_wait_after=True, timeout=2000
                         )
 
-                        # 4. Espera pelo <select> OU aborta instantaneamente se o ingresso acabou
+                        # 4. Espera pelo <select> de atribuição (3500ms)
                         log(tag, "👤 Selecionando o nome na lista de atribuição...")
                         select_locator = page.locator('select[name="attendee_membership"]')
-                        await select_locator.or_(aviso_esgotado).first.wait_for(state="visible", timeout=6000)
+                        await select_locator.or_(aviso_esgotado).first.wait_for(state="visible", timeout=3500)
 
                         if await aviso_esgotado.is_visible():
                             raise Exception("Outro usuário pegou o último ingresso antes da atribuição")
@@ -403,17 +424,17 @@ async def rodar_bot(browser, conta):
                         log(tag, "🎟️ Clicando em 'Atribuir Ingresso'...")
                         await page.locator(
                             'button[type="submit"][name="action"]:has-text("Atribuir Ingresso")'
-                        ).click(force=True, timeout=4000)
+                        ).click(force=True, no_wait_after=True, timeout=2500)
 
                         log(tag, "⏳ Aguardando botão 'Continuar' ficar habilitado...")
                         botao_continuar = page.locator('a#confirmation[aria-disabled="false"]')
-                        await botao_continuar.or_(aviso_esgotado).first.wait_for(state="visible", timeout=8000)
+                        await botao_continuar.or_(aviso_esgotado).first.wait_for(state="visible", timeout=5000)
 
                         if await aviso_esgotado.is_visible():
                             raise Exception("Ingresso expirou/esgotou antes da confirmação final")
 
                         log(tag, "⚡ Clicando em 'Continuar'...")
-                        await botao_continuar.click(force=True, timeout=4000)
+                        await botao_continuar.click(force=True, no_wait_after=True, timeout=2500)
 
                         fim_bot = datetime.now()
                         tempo_total = fim_bot - inicio_bot
@@ -429,7 +450,8 @@ async def rodar_bot(browser, conta):
                     except Exception as erro_reserva:
                         log(tag, f"⚠️ Falha no meio da reserva ({erro_reserva}). Voltando para a página de setores...")
                         try:
-                            await page.goto(url_setores, timeout=15000, wait_until="domcontentloaded")
+                            if "setores" not in page.url:
+                                await page.goto(url_setores, timeout=8000, wait_until="domcontentloaded")
                             await page.evaluate("document.body.style.zoom = '70%'")
                         except Exception:
                             pass
