@@ -1,12 +1,10 @@
 import asyncio
 import os
-import calendar
-import re
-import requests
-import urllib.parse
-from playwright.async_api import async_playwright
-from bs4 import BeautifulSoup
+import platform
+import random
+import subprocess
 from datetime import datetime
+from playwright.async_api import async_playwright
 
 CONTAS = [
     {
@@ -24,367 +22,339 @@ CONTAS = [
         "auth_file": "auth_jhonata.json",
         "nome_alvo": "JHONATA SANTANA",
         "id_checkbox": "#id_dependentes_2785123",
-   },
-   {
-           "id_conta": "ISABELLA",
-           "usuario": "508.074.448-04",
-           "senha": "Isana.01",
-           "auth_file": "auth_isabella.json",
-           "nome_alvo": "ISABELLA MOTA",
-           "id_checkbox": "#id_dependentes_4499894",
     },
-    
+    {
+        "id_conta": "ISABELLA",
+        "usuario": "508.074.448-04",
+        "senha": "Isana.01",
+        "auth_file": "auth_isabella.json",
+        "nome_alvo": "ISABELLA MOTA",
+        "id_checkbox": "#id_dependentes_4499894",
+    },
 ]
 
-# CONFIGURAÇÃO DE LOG DE HORARIO 
+
 def log(tag, mensagem):
-    """
-    Exibe uma mensagem no terminal com horário exato.
-    
-    Exemplo:
-    [22:34:17] [USUARIO - NOME USUARIO] 🚨 Setor liberou!
-    """
-
     hora = datetime.now().strftime("%H:%M:%S")
+    print(f"[{hora}] {tag} {mensagem}")
 
-    print(
-        f"[{hora}] {tag} {mensagem}"
+
+def tocar_alerta(titulo, mensagem):
+    """Dispara alerta sonoro e notificação nativa (Windows e Ubuntu/Linux)."""
+    sistema = platform.system()
+    try:
+        if sistema == "Windows":
+            import winsound
+            for _ in range(4):
+                winsound.Beep(1200, 350)
+        else:
+            print("\a" * 3, end="", flush=True)
+            subprocess.Popen(
+                ["notify-send", "-u", "critical", titulo, mensagem],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            subprocess.Popen(
+                ["paplay", "/usr/share/sounds/freedesktop/stereo/complete.oga"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+    except Exception:
+        print("\a" * 3, end="", flush=True)
+
+
+async def preencher_e_enviar_login(page, conta, tag):
+    """Preenche usuário, senha e clica no botão aguardando os scripts de segurança."""
+    await page.evaluate("document.body.style.zoom = '75%'")
+    await asyncio.sleep(2.5)  # Tempo essencial para o token anti-bot/CSRF inicializar
+
+    campo_user = page.locator('input[name="username"]')
+    await campo_user.wait_for(state="visible", timeout=8000)
+
+    await campo_user.click()
+    await campo_user.fill("")
+    await campo_user.press_sequentially(conta["usuario"], delay=random.randint(55, 95))
+    await asyncio.sleep(0.5)
+
+    campo_pass = page.locator('input[name="password"]')
+    await campo_pass.click()
+    await campo_pass.fill("")
+    await campo_pass.press_sequentially(conta["senha"], delay=random.randint(65, 105))
+    await asyncio.sleep(1.2)
+
+    botao_login = page.locator("#login-btn")
+    await botao_login.wait_for(state="visible", timeout=5000)
+
+    # Move o mouse de forma natural antes de clicar
+    box = await botao_login.bounding_box()
+    if box:
+        await page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2, steps=8)
+    await asyncio.sleep(0.4)
+    await botao_login.click()
+
+
+async def executar_login(page, context, conta, tag):
+    async def log_resposta_login(response):
+        if any(k in response.url.lower() for k in ["login", "auth", "token", "session"]) and response.status >= 400:
+            log(tag, f"🔍 [DEBUG REDE] URL: {response.url} | Status: {response.status}")
+
+    page.on("response", log_resposta_login)
+
+    log(tag, "Abrindo página de login...")
+    await page.goto(
+        "https://www.fieltorcedor.com.br/auth/login/",
+        timeout=60000,
+        wait_until="networkidle"
     )
 
-async def rodar_bot(browser, 
-                    conta, 
-                ):
-    tag = f"[{conta['id_conta']} - {conta['nome_alvo']}]"
-    
-    inicio_bot = datetime.now()
-    
     try:
-        context_args = {}
-        if os.path.exists(conta["auth_file"]):
-            context_args["storage_state"] = conta["auth_file"]
-            
-        context = await browser.new_context(**context_args)
-        page = await context.new_page()
-        
-        log(tag, "Abrindo página de login...")
-        
-        await page.goto(
-            "https://www.fieltorcedor.com.br/auth/login/",
-            timeout=60000,
-            wait_until="domcontentloaded"
-        )
-        await page.evaluate(
-            "document.body.style.zoom = '75%'"
-        )
-        
+        log(tag, "⚡ Preenchendo credenciais e clicando em 'ENTRAR COM FIEL'...")
+        await preencher_e_enviar_login(page, conta, tag)
+    except Exception as e:
+        log(tag, f"⚠️ Aviso no preenchimento automático: {e}")
 
+    log(tag, "Aguardando confirmação do login...")
+    tentativas_retry = 0
+    max_retries = 8
+
+    while True:
         try:
-            await page.wait_for_selector(
-                'input[name="username"]',
-                state="visible",
-                timeout=5000
-            )
+            current_url = page.url.lower()
+            campos_login = await page.locator('input[name="username"]').count()
 
-            await page.fill(
-                'input[name="username"]',
-                conta["usuario"]
-            )
+            if campos_login > 0:
+                alerta_erro = page.locator("text=/n[ãa]o foi poss[íi]vel validar a opera[çc][ãa]o/i").first
 
-            await page.fill(
-                'input[name="password"]',
-                conta["senha"]
-            )
-
-            log(tag, "Campos de login preenchidos.")
-
-            botao_login = page.locator("#login-btn")
-
-            await botao_login.wait_for(
-                state="visible",
-                timeout=5000
-            )
-
-            log(tag, "⚡ Clicando em 'ENTRAR COM FIEL'...")
-
-            await botao_login.click()
-
-        except Exception as e:
-            log(
-                tag,
-                f"⚠️ Não foi possível realizar o login automático: {e}"
-            )
-
-            log(
-                tag,
-                "Faça o login manual nesta aba."
-            )
-
-
-        log(tag, "Aguardando confirmação do login...")
-
-        login_confirmado = False
-
-        while not login_confirmado:
-
-            try:
-                current_url = page.url.lower()
-
-                campos_login = await page.locator(
-                    'input[name="username"]'
-                ).count()
-
-                if campos_login > 0:
+                if await alerta_erro.is_visible() and tentativas_retry < max_retries:
+                    tentativas_retry += 1
                     log(
                         tag,
-                        "⏳ Ainda na tela de login..."
+                        f"⚠️ Erro 'Não foi possível validar a operação'. "
+                        f"Recarregando token e tentando novamente ({tentativas_retry}/{max_retries})..."
                     )
-
+                    # Recarrega a página para gerar um novo csrfmiddlewaretoken e novo token de validação
+                    await page.reload(wait_until="networkidle", timeout=60000)
+                    await preencher_e_enviar_login(page, conta, tag)
                 else:
-                    botao_ingressos = page.locator(
-                        'button.menu-item.ingressos'
-                    )
-
-                    if await botao_ingressos.count() > 0:
-                        if await botao_ingressos.is_visible():
-                            login_confirmado = True
-
-                            log(
-                                tag,
-                                "✅ Login confirmado pelo menu!"
-                            )
-                            break
-                    if any(
-                        termo in current_url
-                        for termo in [
-                            "minha-conta",
-                            "/ingressos/",
-                            "/jogos/"
-                        ]
-                    ):
-                        login_confirmado = True
-
-                        log(
-                            tag,
-                            f"✅ Login confirmado pela URL: {current_url}"
-                        )
-                        break
-
-            except Exception:
-                pass
-
-            await asyncio.sleep(1)
-
-        try:
-            await context.storage_state(
-                path=conta["auth_file"]
-            )
-
-            log(
-                tag,
-                "💾 Sessão salva com sucesso."
-            )
-
-        except Exception as e:
-            log(
-                tag,
-                f"⚠️ Não foi possível salvar a sessão: {e}"
-            )
-
-        log(
-            tag,
-            "Navegando para a aba de jogos..."
-        )
-
-        try:
-            await page.click(
-                'button.menu-item.ingressos',
-                timeout=3000
-            )
-
-            await asyncio.sleep(0.5)
-
-            await page.click(
-                'a.submenu-item[href="/jogos/"]',
-                timeout=3000
-            )
-            await page.evaluate(
-                            "document.body.style.zoom = '75%'"
-                        )
-            
-
+                    log(tag, "⏳ Ainda na tela de login...")
+            else:
+                botao_ingressos = page.locator('button.menu-item.ingressos')
+                if (await botao_ingressos.count() > 0 and await botao_ingressos.is_visible()) or any(
+                    termo in current_url for termo in ["minha-conta", "/ingressos/", "/jogos/"]
+                ):
+                    log(tag, "✅ Login confirmado!")
+                    break
         except Exception:
-            await page.goto(
-                "https://www.fieltorcedor.com.br/jogos/",
-                timeout=60000
-            )
-            await page.evaluate(
-                "document.body.style.zoom = '75%'"
-            )
+            pass
 
-        log(tag, f"⏳ Procurando pelo jogo com o filtro "f"'{conta['termo_busca_jogo']}'..." )
+        await asyncio.sleep(1.5)
+
+    page.remove_listener("response", log_resposta_login)
+
+    try:
+        await context.storage_state(path=conta["auth_file"])
+        log(tag, f"💾 Sessão salva em '{conta['auth_file']}'.")
+    except Exception as e:
+        log(tag, f"⚠️ Não foi possível salvar a sessão: {e}")
+
+
+async def rodar_bot(browser, conta):
+    tag = f"[{conta['id_conta']} - {conta['nome_alvo']}]"
+    inicio_bot = datetime.now()
+
+    try:
+        sessao_salva = os.path.exists(conta["auth_file"])
+        context_args = {
+            "viewport": {"width": 1366, "height": 768},
+            "locale": "pt-BR",
+            "timezone_id": "America/Sao_Paulo",
+        }
+        if sessao_salva:
+            context_args["storage_state"] = conta["auth_file"]
+
+        context = await browser.new_context(**context_args)
+        await context.add_init_script("""
+            Object.defineProperty(navigator, 'webdriver', {
+                get: () => undefined
+            });
+        """)
+        page = await context.new_page()
+
+        precisa_logar = True
+        if sessao_salva:
+            log(tag, f"🔑 Sessão '{conta['auth_file']}' encontrada! Testando acesso direto em /jogos/...")
+            await page.goto("https://www.fieltorcedor.com.br/jogos/", timeout=60000, wait_until="domcontentloaded")
+            await asyncio.sleep(1.5)
+
+            if "login" not in page.url.lower() and await page.locator('input[name="username"]').count() == 0:
+                log(tag, "✅ Tela de login pulada com sucesso!")
+                precisa_logar = False
+            else:
+                log(tag, "⚠️ Sessão expirada. Refazendo login...")
+
+        if precisa_logar:
+            await executar_login(page, context, conta, tag)
+            log(tag, "Navegando para a aba de jogos...")
+            try:
+                await page.click('button.menu-item.ingressos', timeout=3000)
+                await asyncio.sleep(0.5)
+                await page.click('a.submenu-item[href="/jogos/"]', timeout=3000)
+            except Exception:
+                await page.goto("https://www.fieltorcedor.com.br/jogos/", timeout=60000)
+
+        await page.evaluate("document.body.style.zoom = '75%'")
+
+        url_setores = None
+
+        log(tag, f"⏳ Procurando pelo jogo com o filtro '{conta['termo_busca_jogo']}'...")
         while True:
             try:
                 current_url = page.url
                 if "setores" in current_url:
-                    await page.evaluate(
-                                            "document.body.style.zoom = '70%'"
-                                        )
-                    log(tag, f"🎯 Página de setores detectada: {current_url}")
-                    
-                    
-                    
+                    url_setores = current_url
+                    await page.evaluate("document.body.style.zoom = '70%'")
+                    log(tag, f"🎯 Página de setores detectada: {url_setores}")
                     break
-                
+
                 jogos_cards = page.locator('div.item')
                 count = await jogos_cards.count()
-              
-                await page.evaluate(
-                                "document.body.style.zoom = '70%'"
-                            )
-                
-                
+                await page.evaluate("document.body.style.zoom = '70%'")
+
                 encontrou_e_clicou = False
                 for i in range(count):
                     card = jogos_cards.nth(i)
                     texto_card = await card.inner_text()
-                    
+
                     if conta["termo_busca_jogo"].upper() in texto_card.upper():
-                        log(
-                            tag,
-                            "🏟️ Jogo alvo encontrado na lista!"
-                        )
-                        
+                        log(tag, "🏟️ Jogo alvo encontrado na lista!")
                         botao_compre = card.locator('a.btn-primary:has-text("COMPRE AGORA")')
                         if await botao_compre.count() > 0 and await botao_compre.is_visible():
-                            log(
-                                tag,
-                                "⚡ Clicando automaticamente em 'COMPRE AGORA'..."
-                            )
+                            log(tag, "⚡ Clicando automaticamente em 'COMPRE AGORA'...")
                             await botao_compre.click()
                             encontrou_e_clicou = True
                             break
-                
+
                 card_minha_vida = page.locator('div.meuplano-card.mv:has-text("Minha Vida")')
                 botao_comprar_plano = card_minha_vida.locator('p.btn.btn-link')
                 if await botao_comprar_plano.count() > 0 and await botao_comprar_plano.is_visible():
                     log(tag, "⚡ Clicando automaticamente no 'Comprar' do plano...")
-                    
                     await botao_comprar_plano.click()
                     await asyncio.sleep(1)
 
                 if encontrou_e_clicou:
                     await asyncio.sleep(2)
                     continue
-
             except Exception:
                 pass
 
             await asyncio.sleep(2)
             try:
                 await page.reload(timeout=5000)
-            except:
+            except Exception:
                 pass
 
-        log( tag,"🚀 Conta entrou no evento, iniciando o sniper...")
+        log(tag, "🚀 Conta entrou no evento, iniciando o sniper...")
         while True:
             try:
                 current_url = page.url
                 if "setores" not in current_url:
-                    await page.evaluate(
-                                                        "document.body.style.zoom = '70%'"
-                                                    )
+                    log(tag, "↩️ Fora da tela de setores. Retornando para o mapa...")
+                    await page.goto(url_setores, timeout=15000, wait_until="domcontentloaded")
+                    await page.evaluate("document.body.style.zoom = '70%'")
                     await asyncio.sleep(1)
-                    
-                    
                     continue
+                else:
+                    url_setores = current_url
 
                 setor_alvo = None
                 for id_s in conta["setores_desejados"]:
                     selector = f'a:has(g#{id_s}:not(.disabled))'
                     if await page.query_selector(selector):
-                        log( tag,f"🚨🚨🚨SETOR {id_s.upper()} LIBEROU!🚨🚨🚨" )
+                        log(tag, f"🚨🚨🚨 SETOR {id_s.upper()} LIBEROU! 🚨🚨🚨")
                         setor_alvo = await page.query_selector(selector)
                         break
-                
+
                 if setor_alvo:
-                    await setor_alvo.click()
-                    
-                    log(tag,"🎟️ Iniciando reserva...")
-                    await page.wait_for_selector('label[for="id_mode_0"]', timeout=10000)
-                    await page.click('label[for="id_mode_0"]')
-                    await asyncio.sleep(0.3)
-                    await page.click('button:has-text("Prosseguir")')
-
-                    log(tag,f"👤 Marcando dependente/opção "f"{conta['nome_alvo']}...")
-                    await page.wait_for_selector(conta["id_checkbox"], timeout=10000)
-                    await page.check(conta["id_checkbox"])
-                    await asyncio.sleep(0.2)
-                    await page.click("#submit_fieltorcedor_booking_by_dependente_form")
-
-                    log( tag,"👤 Selecionando o nome na lista de atribuição...")
-                    await page.wait_for_selector('select[name="attendee_membership"]', timeout=10000)
-                    
-                    select_locator = page.locator('select[name="attendee_membership"]')
-                    
-                    opcoes_validas = select_locator.locator('option:not([disabled])')
-                    qtd_opcoes = await opcoes_validas.count()
-                    
-                    if qtd_opcoes > 0:
-                        primeiro_valor = await opcoes_validas.nth(0).get_attribute("value")
-                        text_opcao = await opcoes_validas.nth(0).inner_text()
-                        log( tag,f"👤 Selecionando automaticamente: " f"'{text_opcao}'")
-                        await select_locator.select_option(value=primeiro_valor)
-                    else:
-                        print(f"{tag} ⚠️ Nenhuma opção válida encontrada no select!")
-
-                    await asyncio.sleep(0.5)
-
-                    log(tag, "🎟️ Clicando em 'Atribuir Ingresso'...")
-                    await page.click('button[type="submit"][name="action"]:has-text("Atribuir Ingresso")')
-                    await asyncio.sleep(1.5)
-
-                    log(tag,"⏳ Aguardando botão 'Continuar' ficar habilitado...")   
-                    botao_continuar = page.locator('a#confirmation:has-text("Continuar")')
-                    await botao_continuar.wait_for(state="visible", timeout=10000)
-                    
                     try:
+                        await setor_alvo.click(timeout=5000)
+
+                        log(tag, "🎟️ Iniciando reserva...")
+                        await page.wait_for_selector('label[for="id_mode_0"]', timeout=8000)
+                        await page.click('label[for="id_mode_0"]', timeout=5000)
+                        await asyncio.sleep(0.3)
+                        await page.click('button:has-text("Prosseguir")', timeout=5000)
+
+                        log(tag, f"👤 Marcando dependente/opção {conta['nome_alvo']}...")
+                        await page.wait_for_selector(conta["id_checkbox"], timeout=8000)
+                        await page.check(conta["id_checkbox"], timeout=5000)
+                        await asyncio.sleep(0.2)
+                        await page.click("#submit_fieltorcedor_booking_by_dependente_form", timeout=5000)
+
+                        log(tag, "👤 Selecionando o nome na lista de atribuição...")
+                        await page.wait_for_selector('select[name="attendee_membership"]', timeout=8000)
+
+                        select_locator = page.locator('select[name="attendee_membership"]')
+                        opcoes_validas = select_locator.locator('option:not([disabled])')
+                        qtd_opcoes = await opcoes_validas.count()
+
+                        if qtd_opcoes > 0:
+                            primeiro_valor = await opcoes_validas.nth(0).get_attribute("value")
+                            text_opcao = await opcoes_validas.nth(0).inner_text()
+                            log(tag, f"👤 Selecionando automaticamente: '{text_opcao}'")
+                            await select_locator.select_option(value=primeiro_valor)
+                        else:
+                            raise Exception("Nenhuma opção válida disponível no select de atribuição.")
+
+                        await asyncio.sleep(0.5)
+
+                        log(tag, "🎟️ Clicando em 'Atribuir Ingresso'...")
+                        await page.click('button[type="submit"][name="action"]:has-text("Atribuir Ingresso")', timeout=5000)
+                        await asyncio.sleep(1.5)
+
+                        log(tag, "⏳ Aguardando botão 'Continuar' ficar habilitado...")
+                        botao_continuar = page.locator('a#confirmation:has-text("Continuar")')
+                        await botao_continuar.wait_for(state="visible", timeout=8000)
+
                         await page.wait_for_selector('a#confirmation[aria-disabled="false"]', timeout=5000)
-                    except:
-                        pass
-                    
-                    await asyncio.sleep(0.5)
-                    log(
-                        tag,
-                        "⚡ Clicando em 'Continuar'..."
-                    )
 
-                    await botao_continuar.click()
-                  
-                    fim_bot = datetime.now()
+                        await asyncio.sleep(0.5)
+                        log(tag, "⚡ Clicando em 'Continuar'...")
+                        await botao_continuar.click(timeout=5000)
 
-                    tempo_total = (
-                        fim_bot - inicio_bot
-                    )
+                        fim_bot = datetime.now()
+                        tempo_total = fim_bot - inicio_bot
+                        log(tag, f"⏱️ Tempo total do processo: {str(tempo_total).split('.')[0]}")
 
-                    log(
-                        tag,
-                        f"⏱️ Tempo total do processo: "
-                        f"{str(tempo_total).split('.')[0]}"
-                    )
+                        tocar_alerta(
+                            "INGRESSO RESERVADO!",
+                            f"Reserva concluída para {conta['nome_alvo']}. Conclua o pagamento!"
+                        )
+                        break
 
-                    break
+                    except Exception as erro_reserva:
+                        log(tag, f"⚠️ Falha no meio da reserva ({erro_reserva}). Voltando para a página de setores...")
+                        try:
+                            await page.goto(url_setores, timeout=15000, wait_until="domcontentloaded")
+                            await page.evaluate("document.body.style.zoom = '70%'")
+                        except Exception:
+                            pass
+                        await asyncio.sleep(1)
+                        continue
 
                 await asyncio.sleep(1)
                 await page.reload(timeout=10000)
 
-            except Exception as e:
+            except Exception:
                 await asyncio.sleep(1)
                 try:
-                    await page.reload(timeout=5000)
-                except:
+                    if url_setores and "setores" not in page.url:
+                        await page.goto(url_setores, timeout=10000, wait_until="domcontentloaded")
+                    else:
+                        await page.reload(timeout=5000)
+                except Exception:
                     pass
                 continue
-        
+
         await asyncio.sleep(1800)
 
     except Exception as erro_sessao:
@@ -395,117 +365,29 @@ async def main():
     print("========================================")
     print("      CONFIGURAÇÃO DO BOT - FIEL")
     print("========================================")
-
-    print("Usuários disponíveis:")
+    print("Selecione a conta para esta execução:")
 
     for idx, conta in enumerate(CONTAS, 1):
-        print(
-            f"  {idx} - "
-            f"{conta['id_conta']} "
-            f"({conta['nome_alvo']})"
-        )
+        print(f"  {idx} - {conta['id_conta']} ({conta['nome_alvo']})")
 
-    print("  T - Todos os usuários")
-
-    escolha_usuario = input(
-        "\nSelecione o(s) número(s) do(s) usuário(s) "
-        "separado(s) por vírgula (ex: 1,2) ou 'T': "
-    ).strip().upper()
-
-    contas_selecionadas = []
-
-    if escolha_usuario == 'T':
-
-        contas_selecionadas = CONTAS
-
-    else:
-
-        try:
-
-            indices = [
-                int(x.strip()) - 1
-                for x in escolha_usuario.split(",")
-            ]
-
-            contas_selecionadas = [
-                CONTAS[i]
-                for i in indices
-                if 0 <= i < len(CONTAS)
-            ]
-
-        except Exception:
-
-            print(
-                "❌ Seleção inválida! "
-                "Nenhuma conta válida foi escolhida."
-            )
-
-            return
-
-    if not contas_selecionadas:
-
-        print(
-            "❌ Nenhuma conta selecionada. "
-            "Encerrando."
-        )
-
-        return
+    while True:
+        escolha = input(f"\n👤 Digite o número da conta (1 a {len(CONTAS)}): ").strip()
+        if escolha.isdigit() and 1 <= int(escolha) <= len(CONTAS):
+            conta_escolhida = CONTAS[int(escolha) - 1].copy()
+            break
+        print(f"❌ Opção inválida. Digite um número de 1 a {len(CONTAS)}.")
 
     print("\n========================================")
     print("           SELEÇÃO DO JOGO")
     print("========================================")
-    print("1 - TECLE 1 PARA INFORMAR O rival")
-    print("========================================")
 
     while True:
-
-        opcao_jogo = input(
-            "\n🎯 Escolha uma opção (1): "
-        ).strip()
-
-        if opcao_jogo in ("1",):
+        rival = input("\n⚽ Digite o nome do rival: ").strip()
+        if rival:
             break
+        print("❌ Digite o nome de um rival válido.")
 
-        print("❌ Digite somente 1.")
-
-    
-    if opcao_jogo == "1":
-
-        while True:
-
-            rival = input(
-                "\n⚽ Digite o nome do rival "
-                "(ex: porCÚ, bichas, sardinhas): "
-            ).strip()
-
-            if rival:
-                break
-
-            print(
-                "❌ Digite o nome de um rival válido."
-            )
-
-        novo_termo = rival.upper()
-
-        jogo_selecionado = {
-
-            "mandante": "Corinthians",
-
-            "visitante": rival.upper(),
-
-            "data": "Manual",
-
-            "hora": "Manual",
-
-            "estadio": "Neo Química Arena",
-
-            "competicao": "Manual",
-
-            "rodada": "",
-
-            "termo_busca": novo_termo
-        }
-
+    novo_termo = rival.upper()
 
     print("\n========================================")
     print("           SELEÇÃO DE SETORES")
@@ -516,79 +398,40 @@ async def main():
     print("========================================")
 
     while True:
-        opcao_setor = input(
-            "\n🎯 Escolha o setor (1, 2 ou 3): "
-        ).strip()
-
+        opcao_setor = input("\n🎯 Escolha o setor (1, 2 ou 3): ").strip()
         if opcao_setor == "1":
             setores_escolhidos = ["norte"]
             break
-
         elif opcao_setor == "2":
             setores_escolhidos = ["sul"]
             break
-
         elif opcao_setor == "3":
             setores_escolhidos = ["norte", "sul"]
             break
-
         else:
             print("❌ Opção inválida. Digite 1, 2 ou 3.")
 
-    for conta in contas_selecionadas:
-        conta["termo_busca_jogo"] = novo_termo
-        conta["setores_desejados"] = setores_escolhidos.copy()
+    conta_escolhida["termo_busca_jogo"] = novo_termo
+    conta_escolhida["setores_desejados"] = setores_escolhidos
 
+    print(f"\n🚀 Iniciando o bot para {conta_escolhida['id_conta']} ({conta_escolhida['nome_alvo']})")
+    print(f"🎯 Jogo alvo: Corinthians x {novo_termo}")
+    print(f"🏟️ Setores: {', '.join(s.upper() for s in setores_escolhidos)}\n")
 
-    print(
-        f"\n🚀 Iniciando o bot para "
-        f"{len(contas_selecionadas)} conta(s)"
-    )
-
-    print(
-        f"🎯 Jogo alvo: Corinthians x "
-        f"{jogo_selecionado['visitante']}"
-    )
-
-    print(
-        f"📅 Data: "
-        f"{jogo_selecionado['data']}"
-    )
-
-    print(
-        f"⏰ Horário: "
-        f"{jogo_selecionado['hora']}"
-    )
-
-    print(
-        f"🏟️ Estádio: "
-        f"{jogo_selecionado['estadio']}"
-    )
-
-    print(
-        f"🔎 Termo de busca: "
-        f"'{novo_termo}'\n"
-    )
     async with async_playwright() as p:
-
         browser = await p.chromium.launch(
             headless=False,
-            channel="chrome"
+            channel="chrome",
+            args=[
+                "--disable-blink-features=AutomationControlled",
+                "--no-sandbox",
+                "--disable-dev-shm-usage",
+            ]
         )
 
-        await asyncio.gather(
-            *(
-                rodar_bot(
-                    browser,
-                    conta,
-                    )
-
-                for conta in contas_selecionadas
-            ),
-
-            return_exceptions=True
-        )
-
+        await rodar_bot(browser, conta_escolhida)
         await browser.close()
 
-asyncio.run(main()) 
+
+if __name__ == "__main__":
+    asyncio.run(main())
