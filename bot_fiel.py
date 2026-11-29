@@ -34,6 +34,21 @@ CONTAS = [
     },
 ]
 
+# Todos os setores mapeados para a opção SUPREMA (ordem de prioridade)
+SETORES_SUPREMA = [
+    "norte",
+    "sul",
+    "leste-inferior-central",
+    "leste-inferior-lateral",
+    "leste-superior-central",
+    "leste-superior-lateral",
+    "leste-superior-corner",
+    "oeste-inferior-central",
+    "oeste-inferior-lateral",
+    "oeste-inferior-corner",
+    "oeste-superior",
+]
+
 
 def normalizar_texto(texto):
     """Remove acentos, cedilhas e converte para maiúsculas."""
@@ -332,12 +347,22 @@ async def rodar_bot(browser, conta):
 
                 setor_alvo = None
                 id_setor_encontrado = None
+
+                # 1. Busca na lista configurada (Norte, Sul ou todos da SUPREMA)
                 for id_s in conta["setores_desejados"]:
                     locator_setor = page.locator(f'a:has(g#{id_s}:not(.disabled))').first
                     if await locator_setor.count() > 0:
                         setor_alvo = locator_setor
                         id_setor_encontrado = id_s.upper()
                         break
+
+                # 2. Fallback para modo SUPREMA: captura qualquer outro setor do SVG que não esteja 'disabled'
+                if not setor_alvo and conta.get("modo_suprema"):
+                    locator_qualquer = page.locator('a:has(g.sector:not(.disabled))').first
+                    if await locator_qualquer.count() > 0:
+                        setor_alvo = locator_qualquer
+                        id_attr = await locator_qualquer.locator('g.sector').first.get_attribute("id")
+                        id_setor_encontrado = (id_attr or "DESCONHECIDO").upper()
 
                 if setor_alvo:
                     log(tag, f"🚨🚨🚨 SETOR {id_setor_encontrado} LIBEROU! 🚨🚨🚨")
@@ -511,10 +536,12 @@ async def main():
     print("1 - Procurar somente NORTE")
     print("2 - Procurar somente SUL")
     print("3 - Procurar NORTE E SUL")
+    print("4 - SUPREMA (Qualquer setor disponível)")
     print("========================================")
 
+    modo_suprema = False
     while True:
-        opcao_setor = input("\n🎯 Escolha o setor (1, 2 ou 3): ").strip()
+        opcao_setor = input("\n🎯 Escolha o setor (1, 2, 3 ou 4): ").strip()
         if opcao_setor == "1":
             setores_escolhidos = ["norte"]
             break
@@ -524,15 +551,26 @@ async def main():
         elif opcao_setor == "3":
             setores_escolhidos = ["norte", "sul"]
             break
+        elif opcao_setor == "4":
+            setores_escolhidos = SETORES_SUPREMA
+            modo_suprema = True
+            break
         else:
-            print("❌ Opção inválida. Digite 1, 2 ou 3.")
+            print("❌ Opção inválida. Digite 1, 2, 3 ou 4.")
 
     conta_escolhida["termo_busca_jogo"] = novo_termo
     conta_escolhida["setores_desejados"] = setores_escolhidos
+    conta_escolhida["modo_suprema"] = modo_suprema
+
+    resumo_setores = (
+        "SUPREMA (TODOS OS SETORES DISPONÍVEIS)"
+        if modo_suprema
+        else ", ".join(s.upper() for s in setores_escolhidos)
+    )
 
     print(f"\n🚀 Iniciando o bot para {conta_escolhida['id_conta']} ({conta_escolhida['nome_alvo']})")
     print(f"🎯 Jogo alvo: Corinthians x {novo_termo}")
-    print(f"🏟️ Setores: {', '.join(s.upper() for s in setores_escolhidos)}\n")
+    print(f"🏟️ Setores: {resumo_setores}\n")
 
     async with async_playwright() as p:
         browser = await p.chromium.launch(
