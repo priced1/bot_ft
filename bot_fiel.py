@@ -59,18 +59,28 @@ def tocar_alerta(titulo, mensagem, tipo="sucesso"):
                 # 5 bipes agudos e rápidos (Ingresso Reservado)
                 for _ in range(5):
                     winsound.Beep(1500, 250)
+            elif tipo == "setor_liberado":
+                # 2 bipes de atenção imediata (Setor Liberou)
+                winsound.Beep(1100, 180)
+                winsound.Beep(1400, 220)
             else:
                 # 3 bipes graves e longos (Sessão Deslogada / Atenção)
                 for _ in range(3):
                     winsound.Beep(550, 500)
         else:
             print("\a" * 3, end="", flush=True)
-            icone = "emblem-default" if tipo == "sucesso" else "dialog-warning"
-            som_linux = (
-                "/usr/share/sounds/freedesktop/stereo/complete.oga"
-                if tipo == "sucesso"
-                else "/usr/share/sounds/freedesktop/stereo/dialog-warning.oga"
-            )
+            if tipo == "sucesso":
+                icone = "emblem-default"
+                som_linux = "/usr/share/sounds/freedesktop/stereo/complete.oga"
+                cmd_som = f"paplay '{som_linux}' && paplay '{som_linux}'"
+            elif tipo == "setor_liberado":
+                icone = "dialog-information"
+                som_linux = "/usr/share/sounds/freedesktop/stereo/message-new-instant.oga"
+                cmd_som = f"paplay '{som_linux}'"
+            else:
+                icone = "dialog-warning"
+                som_linux = "/usr/share/sounds/freedesktop/stereo/dialog-warning.oga"
+                cmd_som = f"paplay '{som_linux}' && paplay '{som_linux}'"
 
             subprocess.Popen(
                 ["notify-send", "-u", "critical", "-i", icone, titulo, mensagem],
@@ -78,9 +88,8 @@ def tocar_alerta(titulo, mensagem, tipo="sucesso"):
                 stderr=subprocess.DEVNULL,
             )
 
-            # Toca o som 2 vezes em sequência em background para chamar atenção
             subprocess.Popen(
-                ["bash", "-c", f"paplay '{som_linux}' && paplay '{som_linux}'"],
+                ["bash", "-c", cmd_som],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
@@ -322,59 +331,89 @@ async def rodar_bot(browser, conta):
                     url_setores = current_url
 
                 setor_alvo = None
+                id_setor_encontrado = None
                 for id_s in conta["setores_desejados"]:
-                    selector = f'a:has(g#{id_s}:not(.disabled))'
-                    if await page.query_selector(selector):
-                        log(tag, f"🚨🚨🚨 SETOR {id_s.upper()} LIBEROU! 🚨🚨🚨")
-                        setor_alvo = await page.query_selector(selector)
+                    locator_setor = page.locator(f'a:has(g#{id_s}:not(.disabled))').first
+                    if await locator_setor.count() > 0:
+                        setor_alvo = locator_setor
+                        id_setor_encontrado = id_s.upper()
                         break
 
                 if setor_alvo:
+                    log(tag, f"🚨🚨🚨 SETOR {id_setor_encontrado} LIBEROU! 🚨🚨🚨")
+                    # Dispara alerta sonoro em background para não atrasar nenhum milissegundo do clique
+                    asyncio.create_task(
+                        asyncio.to_thread(
+                            tocar_alerta,
+                            f"SETOR {id_setor_encontrado} LIBEROU!",
+                            f"Tentando reservar para {conta['nome_alvo']}...",
+                            "setor_liberado",
+                        )
+                    )
+
                     try:
-                        await setor_alvo.click(timeout=5000)
+                        # 1. Clique forçado no setor (ignora animações do SVG)
+                        await setor_alvo.click(force=True, timeout=4000)
 
+                        # 2. Vigia ao mesmo tempo a abertura do modo OU aviso de esgotamento
                         log(tag, "🎟️ Iniciando reserva...")
-                        await page.wait_for_selector('label[for="id_mode_0"]', timeout=8000)
-                        await page.click('label[for="id_mode_0"]', timeout=5000)
-                        await asyncio.sleep(0.3)
-                        await page.click('button:has-text("Prosseguir")', timeout=5000)
+                        label_modo = page.locator('label[for="id_mode_0"]')
+                        aviso_esgotado = page.locator(
+                            'text=/esgotad|indispon[íi]vel|n[ãa]o h[áa] ingressos|limite atingido/i'
+                        ).first
 
+                        await label_modo.or_(aviso_esgotado).first.wait_for(state="visible", timeout=5000)
+                        if await aviso_esgotado.is_visible():
+                            raise Exception("Setor esgotou antes de abrir o modo de compra")
+
+                        await label_modo.click(force=True, timeout=3000)
+                        await page.locator('button:has-text("Prosseguir")').click(force=True, timeout=3000)
+
+                        # 3. Seleção rápida do dependente (sem sleep fixo e abortando se esgotar)
                         log(tag, f"👤 Marcando dependente/opção {conta['nome_alvo']}...")
-                        await page.wait_for_selector(conta["id_checkbox"], timeout=8000)
-                        await page.check(conta["id_checkbox"], timeout=5000)
-                        await asyncio.sleep(0.2)
-                        await page.click("#submit_fieltorcedor_booking_by_dependente_form", timeout=5000)
+                        checkbox_dep = page.locator(conta["id_checkbox"])
+                        await checkbox_dep.or_(aviso_esgotado).first.wait_for(state="visible", timeout=5000)
+                        if await aviso_esgotado.is_visible():
+                            raise Exception("Ingresso esgotou antes da tela de dependentes")
 
+                        await checkbox_dep.check(force=True, timeout=3000)
+                        await page.locator("#submit_fieltorcedor_booking_by_dependente_form").click(
+                            force=True, timeout=3000
+                        )
+
+                        # 4. Espera pelo <select> OU aborta instantaneamente se o ingresso acabou
                         log(tag, "👤 Selecionando o nome na lista de atribuição...")
-                        await page.wait_for_selector('select[name="attendee_membership"]', timeout=8000)
-
                         select_locator = page.locator('select[name="attendee_membership"]')
+                        await select_locator.or_(aviso_esgotado).first.wait_for(state="visible", timeout=6000)
+
+                        if await aviso_esgotado.is_visible():
+                            raise Exception("Outro usuário pegou o último ingresso antes da atribuição")
+
                         opcoes_validas = select_locator.locator('option:not([disabled])')
                         qtd_opcoes = await opcoes_validas.count()
 
                         if qtd_opcoes > 0:
                             primeiro_valor = await opcoes_validas.nth(0).get_attribute("value")
                             text_opcao = await opcoes_validas.nth(0).inner_text()
-                            log(tag, f"👤 Selecionando automaticamente: '{text_opcao}'")
+                            log(tag, f"👤 Selecionando automaticamente: '{text_opcao.strip()}'")
                             await select_locator.select_option(value=primeiro_valor)
                         else:
                             raise Exception("Nenhuma opção válida disponível no select de atribuição.")
 
-                        await asyncio.sleep(0.5)
-
                         log(tag, "🎟️ Clicando em 'Atribuir Ingresso'...")
-                        await page.click('button[type="submit"][name="action"]:has-text("Atribuir Ingresso")', timeout=5000)
-                        await asyncio.sleep(1.5)
+                        await page.locator(
+                            'button[type="submit"][name="action"]:has-text("Atribuir Ingresso")'
+                        ).click(force=True, timeout=4000)
 
                         log(tag, "⏳ Aguardando botão 'Continuar' ficar habilitado...")
-                        botao_continuar = page.locator('a#confirmation:has-text("Continuar")')
-                        await botao_continuar.wait_for(state="visible", timeout=8000)
+                        botao_continuar = page.locator('a#confirmation[aria-disabled="false"]')
+                        await botao_continuar.or_(aviso_esgotado).first.wait_for(state="visible", timeout=8000)
 
-                        await page.wait_for_selector('a#confirmation[aria-disabled="false"]', timeout=5000)
+                        if await aviso_esgotado.is_visible():
+                            raise Exception("Ingresso expirou/esgotou antes da confirmação final")
 
-                        await asyncio.sleep(0.5)
                         log(tag, "⚡ Clicando em 'Continuar'...")
-                        await botao_continuar.click(timeout=5000)
+                        await botao_continuar.click(force=True, timeout=4000)
 
                         fim_bot = datetime.now()
                         tempo_total = fim_bot - inicio_bot
@@ -383,7 +422,7 @@ async def rodar_bot(browser, conta):
                         tocar_alerta(
                             "INGRESSO RESERVADO!",
                             f"Reserva concluída para {conta['nome_alvo']}. Conclua o pagamento!",
-                            tipo="sucesso"
+                            tipo="sucesso",
                         )
                         break
 
@@ -394,7 +433,6 @@ async def rodar_bot(browser, conta):
                             await page.evaluate("document.body.style.zoom = '70%'")
                         except Exception:
                             pass
-                        await asyncio.sleep(1)
                         continue
 
                 await asyncio.sleep(1)
